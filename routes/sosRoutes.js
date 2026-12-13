@@ -1,86 +1,73 @@
 const express = require("express");
 const router = express.Router();
 const twilio = require("twilio");
-const nodemailer = require("nodemailer");
 
 const Sos = require("../models/Sos");
 const Contact = require("../models/Contact");
 
 // ─── Twilio Client ────────────────────────────────────────────────────────────
-const twilioClient = twilio(
-  process.env.TWILIO_ACCOUNT_SID,
-  process.env.TWILIO_AUTH_TOKEN
-);
+let twilioClient;
 
-// ─── Nodemailer Transporter ───────────────────────────────────────────────────
-const transporter = nodemailer.createTransport({
-  service: "gmail",
-  auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASS, // Use Gmail App Password (not your real password)
-  },
-});
+function getTwilioClient() {
+  const accountSid = process.env.TWILIO_ACCOUNT_SID;
+  const authToken = process.env.TWILIO_AUTH_TOKEN;
 
-// ─── Helper: Send SMS ─────────────────────────────────────────────────────────
-async function sendSMS(to, message) {
-  return twilioClient.messages.create({
-    body: message,
-    from: process.env.TWILIO_PHONE,
-    to: to,
-  });
+  if (!accountSid || !authToken) {
+    throw new Error("Twilio is not configured. Set TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN.");
+  }
+
+  if (!twilioClient) {
+    twilioClient = twilio(accountSid, authToken);
+  }
+
+  return twilioClient;
 }
 
-// ─── Helper: Make Call ────────────────────────────────────────────────────────
-async function makeCall(to) {
-  return twilioClient.calls.create({
-    twiml: `<Response>
-      <Say voice="alice">
-        Emergency Alert! Someone needs your help urgently.
-        Please check your SMS messages immediately for their live location.
-        This is an automated call from Raksha AI Emergency App.
-      </Say>
-    </Response>`,
-    from: process.env.TWILIO_PHONE,
-    to: to,
-  });
+function getWhatsAppSender() {
+  const sender = process.env.TWILIO_WHATSAPP_FROM?.trim();
+  if (!sender || !/^whatsapp:\+[1-9]\d{7,14}$/.test(sender)) {
+    throw new Error("TWILIO_WHATSAPP_FROM must be a WhatsApp-enabled Twilio sender in whatsapp:+E.164 format.");
+  }
+  return sender;
 }
 
-// ─── Helper: Send Email ───────────────────────────────────────────────────────
-async function sendEmail(to, locationLink, timestamp) {
-  const mailOptions = {
-    from: `"Raksha AI 🚨" <${process.env.EMAIL_USER}>`,
-    to: to,
-    subject: "🚨 SOS ALERT - Emergency! Someone Needs Help Now!",
-    html: `
-      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; border: 2px solid #e74c3c; border-radius: 10px; overflow: hidden;">
-        <div style="background: #e74c3c; color: white; padding: 20px; text-align: center;">
-          <h1 style="margin: 0;">🚨 SOS EMERGENCY ALERT</h1>
-          <p style="margin: 5px 0; font-size: 16px;">Raksha AI - Emergency Safety App</p>
-        </div>
-        <div style="padding: 30px; background: #fff8f8;">
-          <h2 style="color: #e74c3c;">⚠️ Someone Needs Immediate Help!</h2>
-          <p style="font-size: 16px; color: #333;">
-            An SOS alert has been triggered. Please respond immediately.
-          </p>
-          <div style="background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 20px; margin: 20px 0;">
-            <p><strong>📅 Time:</strong> ${new Date(timestamp).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}</p>
-            <p><strong>📍 Location:</strong></p>
-            <a href="${locationLink}" 
-               style="display: inline-block; background: #e74c3c; color: white; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: bold; font-size: 16px; margin-top: 8px;">
-              🗺️ View Live Location on Google Maps
-            </a>
-          </div>
-          <p style="color: #666; font-size: 14px; margin-top: 20px;">
-            ⚡ Please act immediately and contact the person or emergency services.
-          </p>
-        </div>
-        <div style="background: #333; color: #aaa; padding: 15px; text-align: center; font-size: 13px;">
-          This is an automated alert from <strong>Raksha AI</strong> - Emergency Safety App
-        </div>
-      </div>
-    `,
+function normalizePhoneNumber(phone) {
+  const value = String(phone).trim().replace(/[\s().-]/g, "");
+
+  if (/^\+[1-9]\d{7,14}$/.test(value)) {
+    return value;
+  }
+
+  const digits = value.replace(/^\+/, "");
+  if (/^\d{10}$/.test(digits)) {
+    return `+91${digits}`;
+  }
+  if (/^[1-9]\d{10,14}$/.test(digits)) {
+    return `+${digits}`;
+  }
+
+  throw new Error("Use a valid phone number with country code (for example, +91...).");
+}
+
+// ─── Helper: Send WhatsApp SOS ────────────────────────────────────────────────
+async function sendWhatsApp(to, message, locationLink, timestamp) {
+  const contentSid = process.env.TWILIO_WHATSAPP_CONTENT_SID?.trim();
+  const options = {
+    from: getWhatsAppSender(),
+    to: `whatsapp:${to}`,
   };
-  return transporter.sendMail(mailOptions);
+
+  if (contentSid) {
+    options.contentSid = contentSid;
+    options.contentVariables = JSON.stringify({
+      "1": locationLink,
+      "2": timestamp.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
+    });
+  } else {
+    options.body = message;
+  }
+
+  return getTwilioClient().messages.create(options);
 }
 
 // ─── POST /api/send-sos ───────────────────────────────────────────────────────
@@ -89,17 +76,17 @@ router.post("/send-sos", async (req, res) => {
     const { latitude, longitude } = req.body;
 
     // Validate coordinates
-    if (latitude === undefined || longitude === undefined) {
+    if (latitude === undefined || latitude === null || longitude === undefined || longitude === null) {
       return res.status(400).json({
         success: false,
         message: "Latitude and longitude are required",
       });
     }
 
-    const lat = parseFloat(latitude);
-    const lng = parseFloat(longitude);
+    const lat = Number(latitude);
+    const lng = Number(longitude);
 
-    if (isNaN(lat) || isNaN(lng)) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
       return res.status(400).json({
         success: false,
         message: "Invalid latitude or longitude values",
@@ -120,58 +107,44 @@ router.post("/send-sos", async (req, res) => {
       console.log("⚠️  No emergency contacts found in database");
     }
 
-    const smsNumbers = contacts.map((c) => c.phone).filter(Boolean);
-    const emailAddresses = contacts.map((c) => c.email).filter(Boolean);
-
-    const smsSentTo = [];
-    const emailSentTo = [];
-    const callMadeTo = [];
     const errors = [];
+    const whatsappNumbers = [];
+    for (const contact of contacts) {
+      if (contact.whatsappOptIn !== true) {
+        continue;
+      }
 
-    // ── Send SMS to all contacts ────────────────────────────────────────────
-    const smsMessage = `🚨 SOS ALERT!\nSomeone needs your help urgently.\n📍 Live Location: ${locationLink}\n⏰ Time: ${timestamp.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}\n- Raksha AI Emergency App`;
-
-    for (const phone of smsNumbers) {
       try {
-        await sendSMS(phone, smsMessage);
-        smsSentTo.push(phone);
-        console.log(`✅ SMS sent to ${phone}`);
+        const phone = normalizePhoneNumber(contact.phone);
+        whatsappNumbers.push(phone);
       } catch (err) {
-        errors.push(`SMS to ${phone}: ${err.message}`);
-        console.error(`❌ SMS failed to ${phone}:`, err.message);
+        errors.push(`${contact.name}: ${err.message}`);
       }
     }
 
-    // ── Make calls to all contacts ─────────────────────────────────────────
-    for (const phone of smsNumbers) {
+    const whatsappSentTo = [];
+    const whatsappSkipped = contacts.filter((contact) => contact.whatsappOptIn !== true).length;
+
+    if (contacts.length === 0) {
+      errors.push("No emergency contacts are saved.");
+    } else if (whatsappNumbers.length === 0 && whatsappSkipped === contacts.length) {
+      errors.push("No contacts have opted in to WhatsApp SOS alerts.");
+    }
+
+    const whatsappMessage = `🚨 SOS ALERT! Someone needs your help urgently.\n📍 Current location at SOS time: ${locationLink}\n⏰ Time: ${timestamp.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}\n- Raksha AI Support`;
+
+    for (const phone of whatsappNumbers) {
       try {
-        await makeCall(phone);
-        callMadeTo.push(phone);
-        console.log(`✅ Call made to ${phone}`);
+        await sendWhatsApp(phone, whatsappMessage, locationLink, timestamp);
+        whatsappSentTo.push(phone);
+        console.log(`✅ WhatsApp alert accepted for ${phone}`);
       } catch (err) {
-        errors.push(`Call to ${phone}: ${err.message}`);
-        console.error(`❌ Call failed to ${phone}:`, err.message);
+        errors.push(`WhatsApp to ${phone}: ${err.message}`);
+        console.error(`❌ WhatsApp failed to ${phone}:`, err.message);
       }
     }
 
-    // ── Send emails to all contacts ────────────────────────────────────────
-    for (const email of emailAddresses) {
-      try {
-        await sendEmail(email, locationLink, timestamp);
-        emailSentTo.push(email);
-        console.log(`✅ Email sent to ${email}`);
-      } catch (err) {
-        errors.push(`Email to ${email}: ${err.message}`);
-        console.error(`❌ Email failed to ${email}:`, err.message);
-      }
-    }
-
-    // Determine overall status
-    const totalAttempts = smsNumbers.length + emailAddresses.length;
-    const totalSuccess = smsSentTo.length + emailSentTo.length;
-    let status = "success";
-    if (totalSuccess === 0 && totalAttempts > 0) status = "failed";
-    else if (errors.length > 0) status = "partial";
+    const status = whatsappSentTo.length === 0 ? "failed" : errors.length > 0 ? "partial" : "success";
 
     // ── Save SOS log to MongoDB ────────────────────────────────────────────
     const sosLog = new Sos({
@@ -179,24 +152,21 @@ router.post("/send-sos", async (req, res) => {
       longitude: lng,
       locationLink,
       timestamp,
-      smsSentTo,
-      emailSentTo,
-      callMadeTo,
+      whatsappSentTo,
       status,
       errorLog: errors.join(" | "),
     });
     await sosLog.save();
     console.log("💾 SOS log saved to MongoDB");
 
-    res.json({
-      success: true,
-      message: "SOS triggered successfully",
+    res.status(whatsappSentTo.length > 0 ? 200 : 502).json({
+      success: whatsappSentTo.length > 0,
+      message: whatsappSentTo.length > 0 ? "WhatsApp SOS accepted by Twilio" : "WhatsApp SOS could not be queued",
       details: {
         locationLink,
         timestamp,
-        smsSentTo,
-        emailSentTo,
-        callMadeTo,
+        whatsappSentTo,
+        whatsappSkipped,
         status,
         errors: errors.length > 0 ? errors : undefined,
       },

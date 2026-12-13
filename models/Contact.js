@@ -31,6 +31,10 @@ const contactSchema = new mongoose.Schema(
         message: (props) => `${props.value} is not a valid email`,
       },
     },
+    whatsappOptIn: {
+      type: Boolean,
+      default: false,
+    },
     relationship: {
       type: String,
       trim: true,

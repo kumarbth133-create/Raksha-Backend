@@ -19,6 +19,7 @@ const sosSchema = new mongoose.Schema(
       default: Date.now,
     },
     smsSentTo: [String],   // list of phone numbers SMS was sent to
+    whatsappSentTo: [String],
     emailSentTo: [String], // list of emails email was sent to
     callMadeTo: [String],  // list of phone numbers called
     status: {

@@ -6,7 +6,7 @@ const Contact = require("../models/Contact");
 // Add a new emergency contact
 router.post("/add-contact", async (req, res) => {
   try {
-    const { name, phone, email, relationship } = req.body;
+    const { name, phone, email, relationship, whatsappOptIn } = req.body;
 
     // Basic required-field check
     if (!name || !phone) {
@@ -15,7 +15,13 @@ router.post("/add-contact", async (req, res) => {
         .json({ success: false, message: "Name and phone are required" });
     }
 
-    const contact = new Contact({ name, phone, email, relationship });
+    const contact = new Contact({
+      name,
+      phone,
+      email,
+      relationship,
+      whatsappOptIn: whatsappOptIn === true,
+    });
     await contact.save();
 
     res.status(201).json({
@@ -43,6 +49,31 @@ router.get("/contacts", async (req, res) => {
   } catch (error) {
     console.error("Get contacts error:", error);
     res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+router.patch("/contacts/:id/whatsapp-opt-in", async (req, res) => {
+  const { whatsappOptIn } = req.body;
+  if (typeof whatsappOptIn !== "boolean") {
+    return res.status(400).json({ success: false, message: "whatsappOptIn must be a boolean" });
+  }
+
+  try {
+    const contact = await Contact.findByIdAndUpdate(
+      req.params.id,
+      { whatsappOptIn },
+      { new: true, runValidators: true }
+    );
+    if (!contact) {
+      return res.status(404).json({ success: false, message: "Contact not found" });
+    }
+    res.json({ success: true, contact });
+  } catch (error) {
+    console.error("Update WhatsApp opt-in error:", error);
+    res.status(error.name === "CastError" ? 400 : 500).json({
+      success: false,
+      message: error.message,
+    });
   }
 });
 
